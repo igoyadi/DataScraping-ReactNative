@@ -1,31 +1,35 @@
 // @ts-nocheck
-import React, { useState } from 'react';
+import React, { useState,useCallback ,useRef,useEffect} from 'react';
 import {
-  ScrollView,
+  SectionList,
   View,
   Text,
   StyleSheet,
   Pressable,
   Modal,
+  BackHandler,
+  Alert
 } from 'react-native';
 import WebView from 'react-native-webview';
 import Background from '../components/Background';
 import SearchBar from '../components/SearchBar';
 import EcomTile from '../components/EcomTile';
 import LatestPurchasesTile from '../components/LatestPurchasesTile';
-
+import LoadingBottomSheet from '../components/LoadingBottomSheet';
+import { savePrice, fetchPrice } from '../service/priceService';
+import BottomSheetDisplay from '../components/BottomSheetDisplay';
 // ---------- mock data ---------- //
 const MOCK_MERCHANTS = [
   {
     id: 'flipkart',
     name: 'Flipkart',
     logoUrl:
-      'https://www.google.com/url?sa=i&url=https%3A%2F%2Fin.pinterest.com%2Fpin%2Fflipkart-logo-png-images--850547079633661907%2F&psig=AOvVaw08MSXC-TTcdes9F2TB-q1D&ust=1753611827273000&source=images&cd=vfe&opi=89978449&ved=0CBUQjRxqFwoTCIDijaKn2o4DFQAAAAAdAAAAABAE',
+      'https://www.citypng.com/public/uploads/preview/hd-flipkart-round-logo-icon-transparent-png-701751694966204grvmunpzzf.png',
     websiteUrl: 'https://www.flipkart.com',
     categories: [
       {
         title: 'Mobiles',
-        imageUrl: 'https://img.icons8.com/fluency/96/000000/iphone-x1.png',
+        imageUrl: 'https://img.icons8.com/fluency/96/iphone-x.png',
         productPageUrl: 'https://www.flipkart.com/mobile-phones-store',
       },
       {
@@ -89,7 +93,7 @@ const MOCK_PRODUCTS = [
       'https://www.flipkart.com/dell-latitude-3440-2024-intel-core-i3-12th-gen-1215u-8-gb-512-gb-ssd-windows-11-pro-business-laptop/p/itm7f265faf0871e?pid=COMH5G3F8BGPNY9N',
   },
   {
-    id: 3,
+    id: 4,
     title: 'Wrist Watch',
     imageUrl:
       'https://www.vaerwatches.com/cdn/shop/files/38-wristWrist-Shot-Lime.jpg?v=1712715073&width=600',
@@ -103,70 +107,235 @@ const ExploreScreen = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [products, setProducts] = useState(MOCK_PRODUCTS);
   const [webUri, setWebUri] = useState(null);
+  const [bottomSheetData, setBottomSheetData] = useState(null);
+  const [isProductPg, setsProductPg] = useState(false);
+  const [lastMessageHash, setLastMessageHash] = useState(null);
+  const webViewRef = useRef(null);
+  const canGoBackRef = useRef(false);
+  const lastInjectedUrlRef = useRef(null);
+
+  const injectedScraper = `
+  (function() {
+    let messageSent = false;
+    function getPriceFromText(text) {
+      const match = text.match(/₹[\\d,]+/);
+      return match ? match[0] : null;
+    }
+  
+    function getScrapedData() {
+      const h1El = document.querySelector('h1._1i2djtdx');
+      const fullTitle = h1El ? h1El.innerText.trim() : 'No Title Found';
+      const productTitle = fullTitle.slice(0, 20);
+      let wowDealPrice = 'No Price Found';
+      const wowPriceContainers = Array.from(document.querySelectorAll('.css-1rynq56.r-173mn98')); 
+      for (const div of wowPriceContainers) {
+        const text = div.innerText;
+        if (text.includes('₹')) {
+          wowDealPrice = getPriceFromText(text);
+          break;
+        }
+      } 
+      return {
+        productTitle,
+        wowDealPrice: wowDealPrice,
+      };
+    }
+    function onLoad(callback) {
+      if (document.readyState === 'complete') {
+        callback();
+      } else {
+        window.addEventListener('load', callback);
+      }
+    }
+  
+    onLoad(() => {
+      const isProductPage = window.location.href.includes('/p/itm');
+      if (!isProductPage) return;
+  
+      let attempts = 0;
+      const maxAttempts = 30;
+      const interval = 1000;
+  
+      const tryScrape = () => {
+        if (messageSent) return;
+  
+        const data = getScrapedData();
+        const hasData = data.productTitle && (data.wowDealPrice !== 'No Price Found' );
+  
+        if (hasData || attempts >= maxAttempts) {
+          messageSent = true;
+          window.ReactNativeWebView?.postMessage(JSON.stringify(data));
+        } else {
+          attempts++;
+          setTimeout(tryScrape, interval);
+        }
+      };
+  
+      tryScrape();
+    });
+  })();
+  true;
+  `;
+
+  const handleScrapedMessage = useCallback(
+    async event => {
+      try {
+        setsProductPg(true);
+        const scrapedData = JSON.parse(event.nativeEvent.data);
+        const hash = JSON.stringify(scrapedData);
+        if (hash === lastMessageHash) return;
+
+        setLastMessageHash(hash);
+
+        const { productTitle, wowDealPrice } = scrapedData;
+        
+
+        if (!productTitle || !wowDealPrice) {
+          Alert.alert('Invalid scraped data', 'Missing title or price.');
+          return;
+        }
+
+        await savePrice(productTitle, wowDealPrice);
+
+        const apiData = await fetchPrice(productTitle);
+
+        setBottomSheetData({
+          productTitle: productTitle,
+          flipkartPrice: apiData.flipkartPrice,
+          wowDealPrice: apiData.wowDealPrice,
+          savingsPercentage: apiData.savingsPercentage,
+          productImgUri: apiData.productImgUri || '', // ensure this exists
+        });
+      } catch (err) {
+        console.error('Error in handleScrapedMessage:', err);
+        Alert.alert('Error', err.message || 'Something went wrong');
+      }
+    },
+    [lastMessageHash],
+  );
+
+  const onBackPress = () => {
+    if (canGoBackRef.current && webViewRef.current) {
+      webViewRef.current.goBack();
+      setsProductPg(false);
+    } else {
+      setWebUri(null);
+      setBottomSheetData(null);
+      setsProductPg(false); // Reset loading state
+    }
+    return true;
+  };
+const handleWebViewNavigationChange = useCallback(({ url, canGoBack }) => {
+  canGoBackRef.current = canGoBack;
+  const isProductPage = url.includes('/p/itm');
+  if (isProductPage && url !== lastInjectedUrlRef.current) {
+    lastInjectedUrlRef.current = url;
+    webViewRef.current?.injectJavaScript(injectedScraper);
+  }
+}, [injectedScraper]);
+const handleCloseWebView = () => {
+  setWebUri(null);
+  setBottomSheetData(null);
+  setsProductPg(false);
+};
 
   const onSubmitSearch = () => {
     setWebUri('https://www.flipkart.com/search?q=' + searchQuery);
     setSearchQuery('');
   };
+  const handleMerchantPress = useCallback((url) => {
+    setWebUri(url);
+  }, []);
 
-  const _ = Array.from({ length: 2000000 }, (_, i) => i * Math.random()).sort(
-    (a, b) => b - a,
-  );
+  const handleRemoveProduct = useCallback((id) => {
+    setProducts(prev => prev.filter(p => p.id !== id));
+  }, []);
+  const sections = [
+    { title: 'Merchants', data: MOCK_MERCHANTS },
+    { title: 'Latest Purchases', data: products.length ? [products] : [] },
+  ];
+  useEffect(() => {
+    const backHandler = BackHandler.addEventListener(
+      'hardwareBackPress',
+      onBackPress,
+    );
+    return () => backHandler.remove();
+  }, []);
 
+ 
   return (
     <Background>
-      <ScrollView>
-        {/* Header Section */}
-        <HeaderSection />
+      <SectionList
+        initialNumToRender={5}
+        windowSize={5}
+        sections={sections}
+        keyExtractor={(item, index) =>
+          Array.isArray(item)
+            ? 'product-group'
+            : item?.id?.toString() || `item-${index}`
+        }
+        renderItem={({ item, section }) => {
+          if (section.title === 'Merchants') {
+            return (
+              <EcomTile
+                merchant={item}
+                onPress={() => handleMerchantPress(item.websiteUrl)}
+              />
+            );
+          }
 
-        {/* Searchbar */}
-        <SearchBar
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-          placeholder="Search products, categories, ..."
-          onSubmit={onSubmitSearch}
-        />
+          if (section.title === 'Latest Purchases') {
+            return (
+              <LatestPurchasesTile
+                products={item}
+                onRemove={handleRemoveProduct}
+              />
+            );
+          }
 
-        {/* Merchants Section */}
-        {MOCK_MERCHANTS.map(merchant => (
-          <EcomTile
-            key={merchant.id}
-            merchant={merchant}
-            onPress={() => {
-              // For this assignment, we hard-code Flipkart regardless of merchant pressed.
-              // You can swap merchant.websiteUrl if dynamic behaviour is needed.
-              setWebUri('https://www.flipkart.com');
-            }}
-          />
-        ))}
-
-        {/* Latest purchases */}
-        <LatestPurchasesTile
-          products={products}
-          onRemove={id => {
-            const index = products.findIndex(p => p.id === id);
-            if (index !== -1) {
-              const newList = [...products];
-              newList.splice(index, 1);
-              setProducts(newList);
-            }
-          }}
-        />
-      </ScrollView>
+          return null;
+        }}
+        ListHeaderComponent={
+          <>
+            <HeaderSection />
+            <SearchBar
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              onSubmit={onSubmitSearch}
+              placeholder="Search products, categories, ..."
+            />
+          </>
+        }
+        contentContainerStyle={{ paddingBottom: 32 }}
+      />
 
       {/* WebView modal */}
-      <Modal visible={!!webUri} animationType="slide">
+      <Modal visible={!!webUri} animationType="slide" onRequestClose={() => {
+          onBackPress()
+        }}>
         <View style={{ flex: 1 }}>
-          <Pressable style={styles.closeBtn} onPress={() => setWebUri(null)}>
+          <Pressable style={styles.closeBtn} onPress={handleCloseWebView}>
             <Text style={styles.closeText}>✕</Text>
           </Pressable>
           {webUri && (
             <WebView
-              // ref={WEBVIEW_REF}
-              source={{ uri: webUri }}
-              startInLoadingState
-            />
+            ref={webViewRef}
+            source={{ uri: webUri }}
+            startInLoadingState
+            onMessage={handleScrapedMessage}
+            onNavigationStateChange={handleWebViewNavigationChange}
+          />
           )}
+          {isProductPg ? (
+            bottomSheetData ? (
+              <BottomSheetDisplay
+                key={`${bottomSheetData.productTitle}-${Date.now()}`}
+                data={bottomSheetData}
+              />
+            ) : (
+              <LoadingBottomSheet />
+            )
+          ) : null}
         </View>
       </Modal>
     </Background>

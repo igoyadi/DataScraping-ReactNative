@@ -23,7 +23,7 @@ const ProductTile = ({ product, onPress, onRemove }) => {
   );
 };
 
-export default ProductTile;
+export default React.memo(ProductTile);
 
 const styles = StyleSheet.create({
   container: {

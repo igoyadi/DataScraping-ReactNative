@@ -1,3 +1,8 @@
 {
-  "extends": "@react-native/typescript-config"
+  "extends": "@react-native/typescript-config",
+  "compilerOptions": {
+    "jsx": "react-native",
+    "moduleResolution": "node", // 👈 Required to resolve node_modules like react-native
+    "types": ["react", "react-native"] // 👈 Optional: helps with autocomplete
+  }
 }
