@@ -31,3 +31,21 @@ With Metro running, open a new terminal window/pane from the root of your React 
 ```sh
 yarn android
 ```
+
+## Step 4: Set the correct `BASE_URL`
+
+Before making API calls, ensure that the backend server URL is correctly set.
+
+Update the `BASE_URL` in the file:
+
+```ts
+/src/services/priceService.tsx
+```
+
+Replace the placeholder with the **actual IP address** or **localhost** (e.g. `http://192.168.1.5:5000`) where your backend is running:
+
+```ts
+const BASE_URL = 'http://<your-backend-ip>:<port>';
+```
+
+> 💡 If you're running the backend locally on the same network as your Android emulator/device, make sure to use the IP address of your host machine, not `localhost`.
